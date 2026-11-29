@@ -52,6 +52,11 @@ export const BASIC = Object.freeze([
   { cp: [URF, UFL, UBR, DRB, DFR, DLF, ULB, DBL], co: [0, 0, 1, 2, 0, 0, 2, 1], ep: [UR, UF, UL, BR, DR, DF, DL, BL, FR, FL, UB, DB], eo: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 1] },
 ]);
 
+const _cp = new Int8Array(8);
+const _co = new Int8Array(8);
+const _ep = new Int8Array(12);
+const _eo = new Int8Array(12);
+
 /** A cube in cubie form: cp, co (8 corners), ep, eo (12 edges). */
 export class Cube {
   constructor(o) {
@@ -65,31 +70,45 @@ export class Cube {
     return new Cube(this);
   }
 
+  /** The inverse cube C^-1 such that C * C^-1 = solved. */
+  inverse() {
+    const inv = new Cube();
+    for (let i = 0; i < 8; i++) {
+      inv.cp[this.cp[i]] = i;
+      inv.co[this.cp[i]] = (3 - this.co[i]) % 3;
+    }
+    for (let i = 0; i < 12; i++) {
+      inv.ep[this.ep[i]] = i;
+      inv.eo[this.ep[i]] = this.eo[i];
+    }
+    return inv;
+  }
+
   /** This cube times `m` (a BASIC turn or any cube), restricted to the corners. */
   cornerMultiply(m) {
-    const cp = new Array(8);
-    const co = new Array(8);
     for (let to = 0; to < 8; to++) {
       const from = m.cp[to];
-      cp[to] = this.cp[from];
-      co[to] = (this.co[from] + m.co[to]) % 3;
+      _cp[to] = this.cp[from];
+      _co[to] = (this.co[from] + m.co[to]) % 3;
     }
-    this.cp = cp;
-    this.co = co;
+    for (let i = 0; i < 8; i++) {
+      this.cp[i] = _cp[i];
+      this.co[i] = _co[i];
+    }
     return this;
   }
 
   /** This cube times `m`, restricted to the edges. */
   edgeMultiply(m) {
-    const ep = new Array(12);
-    const eo = new Array(12);
     for (let to = 0; to < 12; to++) {
       const from = m.ep[to];
-      ep[to] = this.ep[from];
-      eo[to] = (this.eo[from] + m.eo[to]) % 2;
+      _ep[to] = this.ep[from];
+      _eo[to] = (this.eo[from] + m.eo[to]) % 2;
     }
-    this.ep = ep;
-    this.eo = eo;
+    for (let i = 0; i < 12; i++) {
+      this.ep[i] = _ep[i];
+      this.eo[i] = _eo[i];
+    }
     return this;
   }
 
@@ -161,6 +180,17 @@ export class Cube {
 
 /** The name of move number m: U, U2, U', R, ... */
 export const moveName = (m) => FACES[(m / 3) | 0] + ['', '2', "'"][m % 3];
+
+/** Inverse of a move sequence: reverses order and inverts each move. */
+export function invertMoves(moves) {
+  const n = moves.length;
+  const out = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const m = moves[n - 1 - i];
+    out[i] = ((m / 3) | 0) * 3 + (2 - (m % 3));
+  }
+  return out;
+}
 
 /** A move string (moves separated by white space) as move numbers, or null when a token is no move. */
 export function parseMoves(text) {

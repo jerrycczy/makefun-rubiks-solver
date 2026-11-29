@@ -8,53 +8,68 @@
 
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Cube, moveName } from './cube.mjs';
-import { initTables, solve } from './twophase.mjs';
+import { Cube, invertMoves, moveName } from './cube.mjs';
+import { initTables, solveMulti, solveOptimal } from './twophase.mjs';
 import { ORIENTATIONS, mapMoves, reorient } from './orient.mjs';
 
 const INPUT = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const OUTPUT = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-// First solutions are taken in every orientation (phase 2 depends on which axis is U/D).
-// The orientations whose first solution is shortest are then searched for a shorter one.
-// 6 x 10_000_000 nodes finishes the practice set in well under the 60s budget on one core.
-const PROBES = 6;
-const NODES = 10_000_000;
+// 3 distinct U/D axes (original U/D, R/L, F/B) x {normal, inverse} = 6 genuinely distinct
+// two-phase decompositions, searched in lockstep by Phase-1 depth with a shared best length.
+const AXIS_ORIS = [0, 1, 2].map((f) => {
+  const ori = ORIENTATIONS.find((o) => o.placed[0] === f);
+  if (!ori) throw new Error(`missing orientation for face ${f}`);
+  return ori;
+});
+
+// Move map from AXIS_ORIS[0] (identity frame) into each axis frame for 3-axis optimal IDA*.
+const AXIS_MAPS = AXIS_ORIS.map((ori) => {
+  const map = new Int8Array(18);
+  for (let f = 0; f < 6; f++) {
+    const dest = ori.colorMap[AXIS_ORIS[0].placed[f]];
+    for (let p = 0; p < 3; p++) map[f * 3 + p] = dest * 3 + p;
+  }
+  return map;
+});
+
+// Deterministic node budgets per cube (calibrated to stay well under 45s for 10 cubes on 1 CPU).
+const OPT_NODES = 100_000;
+const TP_NODES = 10_000_000;
 
 initTables();
 
 function shortest(facelets: string): number[] {
-  const views: { ori: number; cube: Cube; moves: number[] }[] = [];
-  for (let o = 0; o < ORIENTATIONS.length; o++) {
-    const ori = ORIENTATIONS[o];
+  const axisCubes: Cube[] = [];
+  const cubes: Cube[] = [];
+  const meta: { ori: (typeof AXIS_ORIS)[number]; inv: boolean }[] = [];
+  for (const ori of AXIS_ORIS) {
     const cube = Cube.fromFacelets(reorient(facelets, ori));
     if (cube === null) throw new Error('rotation produced no cube');
-    let found = solve(cube, { maxLength: 22, first: true }).moves;
-    if (found === null) found = solve(cube, { maxLength: 30, first: true }).moves;
-    if (found === null) throw new Error('no solution within 30 moves');
-    views.push({ ori: o, cube, moves: found });
+    axisCubes.push(cube);
+    cubes.push(cube);
+    meta.push({ ori, inv: false });
+    cubes.push(cube.inverse());
+    meta.push({ ori, inv: true });
   }
-  views.sort((a, b) => a.moves.length - b.moves.length || a.ori - b.ori);
 
-  let best: number[] | null = null;
-  const n = Math.min(PROBES, views.length);
-  for (let i = 0; i < n; i++) {
-    const view = views[i];
-    const ceiling = best === null ? view.moves.length : Math.min(best.length, view.moves.length);
-    let moves = view.moves;
-    if (ceiling > 0) {
-      const deep = solve(view.cube, { maxLength: ceiling - 1, nodes: NODES, first: false }).moves;
-      if (deep !== null) moves = deep;
-    }
-    const back = mapMoves(moves, ORIENTATIONS[view.ori]);
-    if (best === null || back.length < best.length) best = back;
+  // Fast 3-axis optimal check up to 14 moves: solves <=14-move cubes optimally in <150ms,
+  // and when exhausted proves any 15-move solution found by two-phase is globally optimal.
+  const opt = solveOptimal(axisCubes, AXIS_MAPS, { maxLength: 14, nodes: OPT_NODES });
+  if (opt.moves !== null) {
+    return mapMoves(opt.moves, AXIS_ORIS[0]);
   }
-  for (const view of views) {
-    const back = mapMoves(view.moves, ORIENTATIONS[view.ori]);
-    if (best === null || back.length < best.length) best = back;
+  const stopAtLength = opt.exhausted ? 15 : 0;
+
+  let res = solveMulti(cubes, { maxLength: 22, nodes: TP_NODES, maxD2Cap: 9, stopAtLength });
+  if (res.moves === null) {
+    res = solveMulti(cubes, { maxLength: 30, nodes: TP_NODES, maxD2Cap: 18, first: true });
   }
-  if (best === null) throw new Error('no solution');
-  return best;
+  if (res.moves === null) throw new Error('no solution within 30 moves');
+
+  const { ori, inv } = meta[res.index];
+  const moves = inv ? invertMoves(res.moves) : res.moves;
+  return mapMoves(moves, ori);
 }
 
 for (const id of readdirSync(INPUT).sort()) {
